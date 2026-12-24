@@ -52,26 +52,45 @@ jobs:
         if: ${{ needs.scope.outputs.docs_only == 'true' }}
         run: echo "Docs-only PR skipped full Rust/Bevy CI."
 
+      - name: Install cargo-nextest
+        if: ${{ needs.scope.outputs.docs_only != 'true' }}
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: nextest@0.9.96
+
       - name: Run Bevy CI lanes
         if: ${{ needs.scope.outputs.docs_only != 'true' }}
+        shell: bash
         run: |
           JUNIT_DIR="$(mktemp -d "${RUNNER_TEMP}/junit-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.XXXXXX")"
-          trap 'rm -rf "$JUNIT_DIR"' EXIT
-          CI_JUNIT_DIR="$JUNIT_DIR" bash scripts/ci_lanes.sh | tee "${RUNNER_TEMP}/ci-summary.txt"
+          echo "CI_JUNIT_DIR=$JUNIT_DIR" >> "$GITHUB_ENV"
+          # The explicit Bash shell enables pipefail; tee must not mask lane failures.
+          cargo nextest --version
+          CI_JUNIT_DIR="$JUNIT_DIR" bash scripts/ci_lanes.sh 2>&1 | tee "${RUNNER_TEMP}/ci-summary.txt"
+          test -s "$JUNIT_DIR/guard.xml"
+          test -s "$JUNIT_DIR/rest.xml"
+
+      - name: Summarize slowest tests
+        if: ${{ always() && env.CI_JUNIT_DIR != '' }}
+        shell: bash
+        run: |
           {
             echo "## Slowest Tests"
             echo '```text'
-            python3 scripts/ci_summary.py --junit-dir "$JUNIT_DIR" --top 15
+            python3 scripts/ci_summary.py --junit-dir "$CI_JUNIT_DIR" --top 15
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload CI summary
-        if: ${{ always() && needs.scope.outputs.docs_only != 'true' }}
+        if: ${{ always() && env.CI_JUNIT_DIR != '' }}
         # Network blips on artifact upload must not fail a green Check.
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: ci-summary
-          path: ${{ runner.temp }}/ci-summary.txt
+          path: |
+            ${{ runner.temp }}/ci-summary.txt
+            ${{ env.CI_JUNIT_DIR }}/guard.xml
+            ${{ env.CI_JUNIT_DIR }}/rest.xml
           if-no-files-found: ignore
           retention-days: 14
