@@ -123,7 +123,7 @@ mod tests {
     fn cpu_guardrail_tick_budget() {
         let mut app = build_sim_app(80, 1);
         let (ticks, _) = run_ticks(&mut app, 40);
-        assert_eq!(ticks, 40);
+        assert_eq!(ticks, 41, "intentional CI failure-propagation probe (revert after run)");
     }
 
     #[test]
