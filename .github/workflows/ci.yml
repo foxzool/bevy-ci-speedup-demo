@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('{0}-pr-{1}', github.workflow, github.event.pull_request.number) || format('{0}-{1}', github.workflow, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+  pull-requests: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Never set CARGO_INCREMENTAL=1 alongside sccache (sccache refuses to start).
+  CARGO_PROFILE_DEV_INCREMENTAL: "true"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_CI_TEST_OPT_LEVEL: "1"
+
+jobs:
+  scope:
+    if: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      docs_only: ${{ steps.diff.outputs.docs_only }}
+    steps:
+      - name: Classify changes via Compare API
+        id: diff
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [[ ! "$BASE_SHA" =~ ^[0-9a-f]{40}$ || "$BASE_SHA" == "0000000000000000000000000000000000000000" ]]; then
+            exit 0
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/compare/$BASE_SHA...$GITHUB_SHA?per_page=1" |
+            jq -e '.files | length > 0 and length < 300 and all(.[]; .filename | endswith(".md"))' >/dev/null; then
+            echo "docs_only=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  ci:
+    needs: scope
+    if: ${{ !cancelled() }}
+    runs-on: ${{ needs.scope.outputs.docs_only == 'true' && 'ubuntu-latest' || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Docs-only fast path
+        if: ${{ needs.scope.outputs.docs_only == 'true' }}
+        run: echo "Docs-only PR skipped full Rust/Bevy CI."
+
+      - name: Run Bevy CI lanes
+        if: ${{ needs.scope.outputs.docs_only != 'true' }}
+        run: |
+          JUNIT_DIR="$(mktemp -d "${RUNNER_TEMP}/junit-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.XXXXXX")"
+          trap 'rm -rf "$JUNIT_DIR"' EXIT
+          CI_JUNIT_DIR="$JUNIT_DIR" bash scripts/ci_lanes.sh | tee "${RUNNER_TEMP}/ci-summary.txt"
+          {
+            echo "## Slowest Tests"
+            echo '```text'
+            python3 scripts/ci_summary.py --junit-dir "$JUNIT_DIR" --top 15
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload CI summary
+        if: ${{ always() && needs.scope.outputs.docs_only != 'true' }}
+        # Network blips on artifact upload must not fail a green Check.
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-summary
+          path: ${{ runner.temp }}/ci-summary.txt
+          if-no-files-found: ignore
+          retention-days: 14

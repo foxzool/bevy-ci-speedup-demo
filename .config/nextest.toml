@@ -1,0 +1,18 @@
+# Nextest scheduling template for Bevy workspaces.
+# Local default stays conservative; CI matches physical cores without oversubscribing SMT.
+
+[profile.default]
+test-threads = 2
+slow-timeout = { period = "60s", terminate-after = 6, grace-period = "10s" }
+
+# CPU-budget guardrail tests run exclusively to avoid SMT sibling-core inflation.
+[[profile.default.overrides]]
+filter = 'test(/cpu_guardrail_/)'
+threads-required = "num-test-threads"
+
+# CI profile inherits slow-timeout & overrides.
+# JUnit paths are injected per invocation via --tool-config-file (nextest 0.9.96 has no --junit-path CLI flag).
+[profile.ci]
+test-threads = 8
+status-level = "leak"
+fail-fast = false
